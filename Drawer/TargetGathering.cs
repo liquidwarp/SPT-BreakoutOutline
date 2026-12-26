@@ -1,7 +1,7 @@
-using System;
 using System.Collections.Generic;
 using EFT.Interactive;
 using UnityEngine;
+using Native = Il2CppSystem.Collections.Generic;
 
 namespace BreakoutOutlines.Drawer
 {
@@ -57,17 +57,18 @@ namespace BreakoutOutlines.Drawer
 
                     Transform rendererTransform = renderer.transform;
                     bool belongsToTarget = rendererTransform == targetTransform || rendererTransform.IsChildOf(targetTransform);
-                    if (!belongsToTarget && (renderer.bounds.ClosestPoint(playerPos) - playerPos).sqrMagnitude > rangeSqr)
+                    var bounds = renderer.bounds;
+                    if (!belongsToTarget && (bounds.ClosestPoint(playerPos) - playerPos).sqrMagnitude > rangeSqr)
                     {
                         excludedParentRenderer = true;
                         continue;
                     }
 
                     _expandedRendererScratch.Add(entry);
-                    if (hasNearbyBounds) nearbyBounds.Encapsulate(renderer.bounds);
+                    if (hasNearbyBounds) nearbyBounds.Encapsulate(bounds);
                     else
                     {
-                        nearbyBounds = renderer.bounds;
+                        nearbyBounds = bounds;
                         hasNearbyBounds = true;
                     }
                 }
@@ -76,7 +77,7 @@ namespace BreakoutOutlines.Drawer
                 {
                     if (_expandedRendererScratch.Count == 0)
                         return;
-                    drawEntries = _expandedRendererScratch.ToArray();
+                    drawEntries = cached.GetNearbyEntries(_expandedRendererScratch);
                     drawBounds = nearbyBounds;
                 }
             }
@@ -112,126 +113,123 @@ namespace BreakoutOutlines.Drawer
             _drawObjectsScratch.Add(target);
         }
 
-        private static RendererData CollectRenderers(GameObject go, bool expandToPrefabRoot, bool isBody = false)
+        private readonly Native.List<Renderer> _renderers = new();
+        private readonly Native.List<LODGroup> _lodGroups = new();
+        private readonly Native.List<LootableContainer> _containers = new();
+        private readonly HashSet<Renderer> _lod0 = new();
+        private readonly HashSet<Renderer> _lowerLods = new();
+        private readonly List<Renderer> _selected = new();
+        private readonly List<MeshEntry> _entries = new();
+
+        private void SelectRenderers(GameObject go, bool includeInactive, LootableContainer self)
         {
-            var entries = new List<MeshEntry>();
+            // Read each group once. A renderer shared across levels wins if any group uses it at LOD0.
+            go.GetComponentsInChildren(includeInactive, _lodGroups);
+            int groupCount = _lodGroups.Count;
+            for (int i = 0; i < groupCount; i++)
+            {
+                var group = _lodGroups[i];
+                if (group == null) continue;
+                var levels = group.GetLODs();
+                if (levels == null) continue;
+                for (int level = 0; level < levels.Length; level++)
+                {
+                    var renderers = levels[level].renderers;
+                    if (renderers == null) continue;
+                    var set = level == 0 ? _lod0 : _lowerLods;
+                    for (int j = 0; j < renderers.Length; j++)
+                    {
+                        var renderer = renderers[j];
+                        if (renderer != null) set.Add(renderer);
+                    }
+                }
+            }
+
+            // When a container has nested containers, keep only its own meshes.
+            if (self != null) go.GetComponentsInChildren(true, _containers);
+            bool hasNestedContainers = _containers.Count > 1;
+            go.GetComponentsInChildren(includeInactive, _renderers);
+            int count = _renderers.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var renderer = _renderers[i];
+                if (renderer == null) continue;
+                if (_lod0.Count > 0 && _lowerLods.Contains(renderer) && !_lod0.Contains(renderer)) continue;
+                if (hasNestedContainers && renderer.GetComponentInParent<LootableContainer>() != self) continue;
+                _selected.Add(renderer);
+            }
+        }
+
+        private RendererData CollectRenderers(GameObject go, bool expandToPrefabRoot, bool isBody)
+        {
+            try
+            {
+                var self = expandToPrefabRoot ? go.GetComponent<LootableContainer>() : null;
+                SelectRenderers(go, !expandToPrefabRoot, self);
+                var target = go.transform;
+                var source = target;
+                if (expandToPrefabRoot && go.activeInHierarchy && !HasOwnDrawerMesh(go, _selected))
+                    source = ExpandToParent(source, self);
+
+                return BuildRendererData(source, isBody, source != target);
+            }
+            finally
+            {
+                _entries.Clear();
+                _selected.Clear();
+                _renderers.Clear();
+                _containers.Clear();
+                _lodGroups.Clear();
+                _lod0.Clear();
+                _lowerLods.Clear();
+            }
+        }
+
+        private Transform ExpandToParent(Transform target, LootableContainer self)
+        {
+            const int MaxParentChildren = 12;
+            const int MaxWalkUpLevels = 2;
+            var source = target;
+            var parent = target.parent;
+            for (int level = 0; level < MaxWalkUpLevels && parent != null; level++, parent = parent.parent)
+            {
+                if (level > 0 && parent.childCount > MaxParentChildren) break;
+                parent.GetComponentsInChildren(false, _renderers);
+                int count = _renderers.Count;
+                if (count <= _selected.Count || count > RootExpansionRendererCap) break;
+
+                if (self != null)
+                {
+                    parent.GetComponentsInChildren(true, _containers);
+                    if (HasForeignContainer(self, _containers))
+                    {
+                        // A shared parent ends the search. Add only this container's sibling meshes.
+                        int originalCount = _selected.Count;
+                        for (int i = 0; i < count; i++)
+                        {
+                            var renderer = _renderers[i];
+                            if (renderer != null && !renderer.transform.IsChildOf(target) && RendererBelongsTo(renderer, self, _containers))
+                                _selected.Add(renderer);
+                        }
+
+                        return _selected.Count > originalCount ? parent : source;
+                    }
+                }
+
+                _selected.Clear();
+                for (int i = 0; i < count; i++) _selected.Add(_renderers[i]);
+                source = parent;
+            }
+
+            return source;
+        }
+
+        private RendererData BuildRendererData(Transform source, bool isBody, bool expandedToParent)
+        {
             Bounds combined = default;
-            bool hasBounds = false;
+            var sourceRoot = source.root;
 
-            bool includeInactive = !expandToPrefabRoot;
-            Renderer[] selected = go.GetComponentsInChildren<Renderer>(includeInactive);
-
-            var lodGroups = go.GetComponentsInChildren<LODGroup>(includeInactive);
-            if (lodGroups != null && lodGroups.Length > 0)
-            {
-                var lod0Set = new HashSet<Renderer>();
-                foreach (var lg in lodGroups)
-                {
-                    if (lg == null) continue;
-                    var lods = lg.GetLODs();
-                    if (lods == null || lods.Length == 0) continue;
-                    var lod0 = lods[0].renderers;
-                    if (lod0 == null) continue;
-                    foreach (var r in lod0)
-                        if (r != null)
-                            lod0Set.Add(r);
-                }
-
-                if (lod0Set.Count > 0)
-                {
-                    var filtered = new List<Renderer>(selected.Length);
-                    foreach (var r in selected)
-                    {
-                        if (r == null) continue;
-                        if (lod0Set.Contains(r))
-                        {
-                            filtered.Add(r);
-                            continue;
-                        }
-
-                        bool ownedByAnyLod = false;
-                        foreach (var lg in lodGroups)
-                        {
-                            if (lg == null) continue;
-                            var lods = lg.GetLODs();
-                            if (lods == null) continue;
-                            for (int i = 0; i < lods.Length && !ownedByAnyLod; i++)
-                            {
-                                var rs = lods[i].renderers;
-                                if (rs == null) continue;
-                                for (int j = 0; j < rs.Length; j++)
-                                    if (ReferenceEquals(rs[j], r))
-                                    {
-                                        ownedByAnyLod = true;
-                                        break;
-                                    }
-                            }
-
-                            if (ownedByAnyLod) break;
-                        }
-
-                        if (!ownedByAnyLod) filtered.Add(r);
-                    }
-
-                    selected = filtered.ToArray();
-                }
-            }
-
-            // Never draw meshes of containers nested below this one
-            LootableContainer self = expandToPrefabRoot ? go.GetComponent<LootableContainer>() : null;
-            if (self != null && go.GetComponentsInChildren<LootableContainer>(true).Length > 1)
-            {
-                var own = new List<Renderer>(selected.Length);
-                foreach (var r in selected)
-                    if (r != null && r.GetComponentInParent<LootableContainer>() == self)
-                        own.Add(r);
-                selected = own.ToArray();
-            }
-
-            bool expandedToParent = false;
-            Transform source = go.transform;
-            if (expandToPrefabRoot && go.activeInHierarchy && !HasOwnDrawerMesh(go, selected))
-            {
-                const int MaxParentChildren = 12;
-                const int MaxWalkUpLevels = 2;
-                Transform p = go.transform.parent;
-                for (int w = 0; w < MaxWalkUpLevels && p != null; w++)
-                {
-                    if (w > 0 && p.childCount > MaxParentChildren) break;
-                    Renderer[] expanded = p.GetComponentsInChildren<Renderer>(false);
-                    if (expanded.Length <= selected.Length) break;
-                    if (expanded.Length > RootExpansionRendererCap) break;
-
-                    // take only the meshes that are ours and stop climbing
-                    var containers = p.GetComponentsInChildren<LootableContainer>(true);
-                    if (self != null && HasForeignContainer(self, containers))
-                    {
-                        var owned = new List<Renderer>(selected);
-                        foreach (var r in expanded)
-                            if (r != null && !r.transform.IsChildOf(go.transform) && RendererBelongsTo(r, self, containers))
-                                owned.Add(r);
-
-                        if (owned.Count > selected.Length)
-                        {
-                            expandedToParent = true;
-                            selected = owned.ToArray();
-                            source = p;
-                        }
-
-                        break;
-                    }
-
-                    expandedToParent = true;
-                    selected = expanded;
-                    source = p;
-                    p = p.parent;
-                }
-            }
-
-            // Remember renderers lived when cached
-            Transform sourceRoot = source != null ? source.root : null;
-
-            foreach (var r in selected)
+            foreach (var r in _selected)
             {
                 if (r == null) continue;
 
@@ -239,48 +237,37 @@ namespace BreakoutOutlines.Drawer
                 {
                     if (smr.sharedMesh == null) continue;
 
-                    Bounds b = r.bounds;
-                    if (hasBounds) combined.Encapsulate(b);
-                    else
-                    {
-                        combined = b;
-                        hasBounds = true;
-                    }
-
-                    entries.Add(new MeshEntry(smr, source, sourceRoot));
+                    _entries.Add(new MeshEntry(smr, source, sourceRoot));
                 }
                 else
                 {
                     var mf = r.GetComponent<MeshFilter>();
-                    if (mf == null || mf.sharedMesh == null) continue;
-                    Bounds b = r.bounds;
-                    if (hasBounds) combined.Encapsulate(b);
-                    else
-                    {
-                        combined = b;
-                        hasBounds = true;
-                    }
-
-                    entries.Add(new MeshEntry(mf.sharedMesh, r.transform, r.gameObject.layer, r, source, sourceRoot));
+                    if (mf == null) continue;
+                    var mesh = mf.sharedMesh;
+                    if (mesh == null) continue;
+                    _entries.Add(new MeshEntry(mesh, r.transform, r.gameObject.layer, r, source, sourceRoot));
                 }
+
+                if (_entries.Count == 1) combined = r.bounds;
+                else combined.Encapsulate(r.bounds);
             }
 
-            if (entries.Count == 0)
-                return new RendererData(Array.Empty<MeshEntry>(), default);
-
-            return new RendererData(entries.ToArray(), hasBounds ? combined : new Bounds(go.transform.position, Vector3.one), isBody, expandedToParent);
+            return new RendererData(_entries.ToArray(), combined, isBody, expandedToParent);
         }
 
-        private static bool HasForeignContainer(LootableContainer self, LootableContainer[] containers)
+        private static bool HasForeignContainer(LootableContainer self, Native.List<LootableContainer> containers)
         {
-            foreach (var c in containers)
-                if (c != null && c != self && !c.transform.IsChildOf(self.transform))
-                    return true;
+            int count = containers.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var c = containers[i];
+                if (c != null && c != self && !c.transform.IsChildOf(self.transform)) return true;
+            }
             return false;
         }
 
         // Gives every renderer under a shared parent exactly one owner
-        private static bool RendererBelongsTo(Renderer renderer, LootableContainer self, LootableContainer[] containers)
+        private static bool RendererBelongsTo(Renderer renderer, LootableContainer self, Native.List<LootableContainer> containers)
         {
             var owner = renderer.GetComponentInParent<LootableContainer>();
             if (owner != null) return owner == self;
@@ -293,8 +280,10 @@ namespace BreakoutOutlines.Drawer
 
             float selfCenter = (bounds.center - selfPos).sqrMagnitude;
             int selfId = self.GetInstanceID();
-            foreach (var c in containers)
+            int count = containers.Count;
+            for (int i = 0; i < count; i++)
             {
+                var c = containers[i];
                 if (c == null || c == self) continue;
 
                 Vector3 pos = c.transform.position;
@@ -363,7 +352,7 @@ namespace BreakoutOutlines.Drawer
 
         private const string DrawerTemplateId = "578f87b7245977356274f2cd";
 
-        private static bool HasOwnDrawerMesh(GameObject target, Renderer[] renderers)
+        private static bool HasOwnDrawerMesh(GameObject target, List<Renderer> renderers)
         {
             var container = target.GetComponent<LootableContainer>();
             var rootItem = container?.ItemOwner?.RootItem;

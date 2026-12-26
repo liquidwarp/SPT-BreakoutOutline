@@ -73,7 +73,7 @@ namespace BreakoutOutlines.Drawer
                         break;
                     }
 
-                    var drawers = parent.GetComponentsInChildren<LootableContainer>(true);
+                    LootableContainer[] drawers = parent.GetComponentsInChildren<LootableContainer>(true);
                     if (!SameDrawerStack(drawer, drawers))
                     {
                         break;

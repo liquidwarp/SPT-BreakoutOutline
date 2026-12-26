@@ -129,6 +129,32 @@ namespace BreakoutOutlines.Drawer
             public bool NativeQuestItem;
             public bool Wishlisted;
 
+            private MeshEntry[] _nearbyEntries;
+
+            // These entries are copies from the same immutable Entries array. Keep the old
+            // snapshot intact while the active draw list still uses it.
+            public MeshEntry[] GetNearbyEntries(List<MeshEntry> nearby)
+            {
+                if (!MatchesNearbyEntries(nearby))
+                    _nearbyEntries = nearby.ToArray();
+
+                return _nearbyEntries;
+            }
+
+            private bool MatchesNearbyEntries(List<MeshEntry> nearby)
+            {
+                if (_nearbyEntries == null || _nearbyEntries.Length != nearby.Count) return false;
+                for (int i = 0; i < nearby.Count; i++)
+                {
+                    ref readonly var entry = ref _nearbyEntries[i];
+                    var candidate = nearby[i];
+                    if (!ReferenceEquals(entry.Rend, candidate.Rend) || !ReferenceEquals(entry.Smr, candidate.Smr))
+                        return false;
+                }
+
+                return true;
+            }
+
             public RendererData(MeshEntry[] entries, Bounds bounds, bool isBody = false, bool expandedToParent = false)
             {
                 Entries = entries;
