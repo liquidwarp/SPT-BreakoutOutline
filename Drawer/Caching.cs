@@ -5,60 +5,6 @@ namespace BreakoutOutlines.Drawer
 {
     public partial class LootOutlineController
     {
-        // Cached per-frame values to avoid repeated calculations
-        private Color _cachedItemColor;
-        private Color _cachedContColor;
-        private float _cachedBodyBias;
-        private float _cachedOccl;
-        private bool _frameDataCached;
-
-        // Reusable pools to reduce GC pressure
-        private static readonly System.Collections.Generic.Stack<System.Collections.Generic.List<MeshEntry>> _entryListPool
-            = new System.Collections.Generic.Stack<System.Collections.Generic.List<MeshEntry>>();
-
-        private void CacheFrameRenderData(bool losOn)
-        {
-            if (_frameDataCached) return;
-
-            _cachedItemColor = GetOutlineColor(false);
-            _cachedContColor = GetOutlineColor(true);
-            _cachedBodyBias = Plugin.BodyDepthBias.Value;
-            _cachedOccl = losOn ? 1f : 0f;
-            _frameDataCached = true;
-        }
-
-        private void InvalidateFrameCache()
-        {
-            _frameDataCached = false;
-        }
-
-        // Batch SMR check
-        private static bool HasSkinnedMeshRenderers(MeshEntry[] entries)
-        {
-            for (int i = 0; i < entries.Length; i++)
-            {
-                if (entries[i].Smr != null)
-                    return true;
-            }
-
-            return false;
-        }
-
-        // Precompute matrices once per object
-        private void PrecomputeMatrices(MeshEntry[] entries, Matrix4x4[] buffer)
-        {
-            int n = entries.Length;
-            if (buffer.Length < n)
-                return;
-
-            for (int i = 0; i < n; i++)
-            {
-                var e = entries[i];
-                if (e.Smr != null) continue;
-                buffer[i] = e.Tx != null ? e.Tx.localToWorldMatrix * e.LocalOffset : e.FixedMatrix;
-            }
-        }
-
         // Async cache builder
         private IEnumerator CacheBuilderLoop()
         {
@@ -124,55 +70,6 @@ namespace BreakoutOutlines.Drawer
 
                 yield return null;
             }
-        }
-
-        // Draw gate for STATIC entries
-        private static bool EntryAlive(in MeshEntry e)
-        {
-            var r = e.Rend;
-            return r == null || (r.enabled && r.gameObject.activeInHierarchy);
-        }
-
-        // Draw gate for CACHED entries
-        private static bool EntryBelongsToSource(in MeshEntry e)
-        {
-            Renderer r = e.Smr != null ? (Renderer)e.Smr : e.Rend;
-            if (r == null) return true;
-
-            Transform source = e.Source;
-            if (source == null) return false;
-
-            Transform t = r.transform;
-            if (t != source && !t.IsChildOf(source)) return false;
-
-            Transform root = e.SourceRoot;
-            if (root != null && t.root != root) return false;
-
-            return true;
-        }
-
-        // Current world-AABB from each entry's live renderer.
-        private static bool ComputeLiveBounds(MeshEntry[] entries, out Bounds bounds)
-        {
-            bounds = default;
-            bool seeded = false;
-            foreach (var e in entries)
-            {
-                if (!EntryBelongsToSource(e)) continue;
-                Renderer r = e.Smr != null ? (Renderer)e.Smr : e.Rend;
-                if (r == null) continue;
-                if (!r.enabled) continue;
-                if (!r.gameObject.activeInHierarchy) continue;
-                Bounds rb = r.bounds;
-                if (seeded) bounds.Encapsulate(rb);
-                else
-                {
-                    bounds = rb;
-                    seeded = true;
-                }
-            }
-
-            return seeded;
         }
     }
 }

@@ -30,7 +30,7 @@ namespace BreakoutOutlines.Drawer
         private CommandBuffer _cmd;
         private Camera _attachedCam;
         private const CameraEvent OutlineEvent = CameraEvent.AfterForwardAlpha;
-        private bool _eftProvidesDepth;
+        private bool _addedDepth;
 
         // Cached once per Update from CameraManager.Instance.Camera
         private Camera _mainCam;
@@ -306,6 +306,9 @@ namespace BreakoutOutlines.Drawer
         private static readonly int PROP_OutlineAlpha = Shader.PropertyToID("_OutlineAlpha");
         private static readonly int PROP_HighlightOpacity = Shader.PropertyToID("_HighlightOpacity");
         private static readonly int PROP_MaskFadeOnly = Shader.PropertyToID("_MaskFadeOnly");
+        private static readonly int PROP_InteriorTint = Shader.PropertyToID("_InteriorTint");
+        private static readonly int PROP_InteriorShimmer = Shader.PropertyToID("_InteriorShimmer");
+        private static readonly int PROP_FadeTex = Shader.PropertyToID("_FadeTex");
 
         private void Awake()
         {
@@ -347,34 +350,15 @@ namespace BreakoutOutlines.Drawer
 
             EnsureCommandBufferAttached();
 
-            if (_useMaskEdge || _useThreePass)
-                _drawListDirty |= RenderDimensionsChanged();
-
-            // Rebuild the CB from the current draw list, throttled to ~30Hz
-            if (_drawListDirty || Time.realtimeSinceStartup - _lastRebuildTime >= RebuildMinInterval)
-                RefreshFades(gameWorld.MainPlayer.Transform.position);
-
-            if (_useMaskEdge)
+            if (_attachedCam != null)
             {
-                float nowRb = Time.realtimeSinceStartup;
-                if (_drawListDirty || nowRb - _lastRebuildTime >= RebuildMinInterval)
+                float now = Time.realtimeSinceStartup;
+                if (_drawListDirty || now - _lastRebuildTime >= RebuildMinInterval || RenderDimensionsChanged())
                 {
-                    float drawStart = Time.realtimeSinceStartup;
-                    RebuildMaskEdgeCommandBuffer();
-                    LogDrawPerformance("mask-edge", drawStart);
-                    _lastRebuildTime = nowRb;
-                    _drawListDirty = false;
-                }
-            }
-            else if (_useThreePass)
-            {
-                float nowRb = Time.realtimeSinceStartup;
-                if (_drawListDirty || nowRb - _lastRebuildTime >= RebuildMinInterval)
-                {
-                    float drawStart = Time.realtimeSinceStartup;
-                    RebuildThreePassCommandBuffer();
-                    LogDrawPerformance("three-pass", drawStart);
-                    _lastRebuildTime = nowRb;
+                    RefreshFades(gameWorld.MainPlayer.Transform.position);
+                    RebuildCommandBuffer();
+                    LogDrawPerformance(_useMaskEdge ? "mask-edge" : "three-pass", now);
+                    _lastRebuildTime = now;
                     _drawListDirty = false;
                 }
             }

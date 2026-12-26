@@ -100,10 +100,10 @@ namespace BreakoutOutlines.Drawer
             _itemDrawMat.SetInt("_ZTest", zAlways);
             _contDrawMat.SetInt("_ZTest", zAlways);
             _bodyDrawMat.SetInt("_ZTest", zAlways);
-            _itemDrawMat.SetFloat("_DepthOcclude", 1f);
-            _contDrawMat.SetFloat("_DepthOcclude", 1f);
-            _bodyDrawMat.SetFloat("_DepthOcclude", 1f);
-            _bodyDrawMat.SetFloat("_DepthBias", Plugin.BodyDepthBias.Value);
+            _itemDrawMat.SetFloat(PROP_DepthOcclude, 1f);
+            _contDrawMat.SetFloat(PROP_DepthOcclude, 1f);
+            _bodyDrawMat.SetFloat(PROP_DepthOcclude, 1f);
+            _bodyDrawMat.SetFloat(PROP_DepthBias, Plugin.BodyDepthBias.Value);
 
             _cmd = new CommandBuffer
             {
